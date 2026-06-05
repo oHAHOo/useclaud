@@ -33,11 +33,20 @@ public class RefundItem extends BaseEntity {
 	@Column(name = "refunded_amount", nullable = false)
 	private Long refundedAmount;
 
+	@Column(name = "point_refund_price")
+	private Long pointRefundPrice;
+
+	@Column(name = "pg_refund_price")
+	private Long pgRefundPrice;
+
 	@Builder
-	private RefundItem(Refund refund, OrderItem orderItem, int refundedQuantity, long refundedAmount) {
+	private RefundItem(Refund refund, OrderItem orderItem, int refundedQuantity, long refundedAmount,
+		Long pointRefundPrice, Long pgRefundPrice) {
 		this.refund = refund;
 		this.orderItem = orderItem;
 		this.refundedQuantity = refundedQuantity;
 		this.refundedAmount = refundedAmount;
+		this.pointRefundPrice = pointRefundPrice;
+		this.pgRefundPrice = pgRefundPrice;
 	}
 }

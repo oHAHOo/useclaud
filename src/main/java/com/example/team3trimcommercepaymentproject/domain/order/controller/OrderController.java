@@ -6,9 +6,12 @@ import com.example.team3trimcommercepaymentproject.domain.order.dto.request.Orde
 import com.example.team3trimcommercepaymentproject.domain.order.dto.response.*;
 import com.example.team3trimcommercepaymentproject.domain.order.facade.OrderCancelFacade;
 import com.example.team3trimcommercepaymentproject.domain.order.service.OrderService;
+import com.example.team3trimcommercepaymentproject.domain.refund.dto.request.PartialRefundRequest;
+import com.example.team3trimcommercepaymentproject.domain.refund.dto.response.PartialRefundResponse;
+import com.example.team3trimcommercepaymentproject.domain.refund.facade.PartialRefundFacade;
 import com.example.team3trimcommercepaymentproject.global.jwt.JwtProvider;
 import com.example.team3trimcommercepaymentproject.global.response.ApiResponse;
-
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 
 import org.springframework.data.domain.Pageable;
@@ -26,6 +29,7 @@ public class OrderController {
 
 	private final OrderService orderService;
 	private final OrderCancelFacade orderCancelFacade;
+	private final PartialRefundFacade partialRefundFacade;
 
 	/**
 	 * 주문서 미리보기
@@ -86,6 +90,19 @@ public class OrderController {
 		@RequestBody OrderCancelRequest request
 	) {
 		OrderCancelResponse response = orderCancelFacade.cancel(memberId, orderId, request);
+		return ResponseEntity.ok(ApiResponse.ok(response));
+	}
+
+	/**
+	 * 부분환불 (결제 완료 또는 부분환불 상태의 주문에서 상품 단위 환불)
+	 */
+	@PostMapping("/{orderId}/refund")
+	public ResponseEntity<ApiResponse<PartialRefundResponse>> refund(
+		@AuthenticationPrincipal Long memberId,
+		@PathVariable Long orderId,
+		@RequestBody @Valid PartialRefundRequest request
+	) {
+		PartialRefundResponse response = partialRefundFacade.refund(memberId, orderId, request);
 		return ResponseEntity.ok(ApiResponse.ok(response));
 	}
 }

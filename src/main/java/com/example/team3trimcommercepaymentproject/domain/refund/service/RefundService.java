@@ -10,6 +10,7 @@ import com.example.team3trimcommercepaymentproject.domain.payment.entity.Payment
 import com.example.team3trimcommercepaymentproject.domain.payment.entity.PaymentStatus;
 import com.example.team3trimcommercepaymentproject.domain.payment.repository.PaymentRepository;
 import com.example.team3trimcommercepaymentproject.domain.pointTransaction.service.PointTransactionService;
+import com.example.team3trimcommercepaymentproject.domain.refund.calculator.RefundAmountCalculator;
 import com.example.team3trimcommercepaymentproject.domain.refund.dto.PartialRefundProcessResult;
 import com.example.team3trimcommercepaymentproject.domain.refund.dto.request.PartialRefundItemRequest;
 import com.example.team3trimcommercepaymentproject.domain.refund.dto.request.PartialRefundRequest;
@@ -42,6 +43,7 @@ public class RefundService {
 	private final RefundRepository refundRepository;
 	private final RefundItemRepository refundItemRepository;
 	private final PointTransactionService pointTransactionService;
+	private final RefundAmountCalculator calculator;
 
 	// 1단계: 주문 취소 가능 여부 선검증 (읽기 트랜잭션)
 	@Transactional(readOnly = true)
@@ -94,50 +96,32 @@ public class RefundService {
 			.collect(Collectors.toMap(OrderItem::getId, Function.identity()));
 
 		// 환불 금액 산정
-		long totalRefundAmount = request.items().stream()
+		long rawRefundAmount = request.items().stream()
 			.mapToLong(item -> orderItemMap.get(item.orderItemId()).getPriceSnapshot() * item.quantity())
 			.sum();
 
-		// 마지막 부분 환불 보정: 이번 환불로 잔여 수량이 모두 0이 되는 경우
 		boolean isLastRefund = isLastRefund(order, request.items());
-		if (isLastRefund) {
-			long alreadyRefunded = refundItemRepository.sumRefundedAmountByPaymentId(payment.getId());
-			totalRefundAmount = payment.getTotalAmount() - alreadyRefunded;
-		}
+		long alreadyRefunded = isLastRefund
+			? refundItemRepository.sumRefundedAmountByPaymentId(payment.getId())
+			: 0L;
 
-		// 포인트/PG 환불 금액 분리 산정
-		long paymentTotal = payment.getTotalAmount();
-		long paymentUsedPoint = payment.getUsedPoint();
-		long paymentPgAmount = payment.getPgAmount();
-		long paymentEarnedPoint = payment.getEarnedPoint();
-
-		long pointRefundAmount;
-		long pgRefundAmount;
-		long earnedPointRecovery;
-
-		if (paymentPgAmount == 0) {
-			// 포인트 전액 결제 예외
-			pointRefundAmount = totalRefundAmount;
-			pgRefundAmount = 0;
-			earnedPointRecovery = 0;
-		} else {
-			pointRefundAmount = totalRefundAmount * paymentUsedPoint / paymentTotal;
-			pgRefundAmount = totalRefundAmount * paymentPgAmount / paymentTotal;
-			// 반올림 잔돈 → PG 환불에 가산
-			long rounding = totalRefundAmount - pointRefundAmount - pgRefundAmount;
-			pgRefundAmount += rounding;
-			// 적립 회수액
-			earnedPointRecovery = paymentEarnedPoint * pgRefundAmount / paymentPgAmount;
-		}
-
-		// 포인트 부족 정책: 환불 금액 공제 (부족분을 PG 환불액에 가산)
 		Member member = memberService.findMemberEntityWithLock(memberId);
-		long memberPointAfterRestore = member.getPoint() + pointRefundAmount;
-		if (earnedPointRecovery > memberPointAfterRestore) {
-			long shortage = earnedPointRecovery - memberPointAfterRestore;
-			pgRefundAmount += shortage;
-			earnedPointRecovery = memberPointAfterRestore;
-		}
+
+		RefundAmountCalculator.RefundAmounts amounts = calculator.calculate(
+			rawRefundAmount,
+			isLastRefund,
+			payment.getTotalAmount(),
+			alreadyRefunded,
+			payment.getUsedPoint(),
+			payment.getPgAmount(),
+			payment.getEarnedPoint(),
+			member.getPoint()
+		);
+
+		long totalRefundAmount = amounts.totalRefundAmount();
+		long pointRefundAmount = amounts.pointRefundAmount();
+		long pgRefundAmount = amounts.pgRefundAmount();
+		long earnedPointRecovery = amounts.earnedPointRecovery();
 
 		// 포인트 갱신
 		if (pointRefundAmount > 0)
@@ -175,13 +159,14 @@ public class RefundService {
 
 		// 환불 상품 INSERT (per-item 포인트/PG 분리)
 		List<PartialRefundItemResult> itemResults = new ArrayList<>();
-		long pointRatio = paymentTotal > 0 ? paymentUsedPoint : 0;
+		long paymentTotal = payment.getTotalAmount();
+		long paymentUsedPoint = payment.getUsedPoint();
 
 		for (PartialRefundItemRequest item : request.items()) {
 			OrderItem orderItem = orderItemMap.get(item.orderItemId());
 			long itemAmount = orderItem.getPriceSnapshot() * item.quantity();
 
-			long itemPointRefund = paymentTotal > 0 ? itemAmount * pointRatio / paymentTotal : itemAmount;
+			long itemPointRefund = paymentTotal > 0 ? itemAmount * paymentUsedPoint / paymentTotal : itemAmount;
 			long itemPgRefund = itemAmount - itemPointRefund;
 
 			refundItemRepository.save(RefundItem.builder()
